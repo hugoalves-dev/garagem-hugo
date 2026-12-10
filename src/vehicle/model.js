@@ -2,8 +2,8 @@ import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { byId, components, isRearDoor } from './catalog.js';
 
-const paint = 0x868b91, dark = 0x1c2025, trim = 0x2a2e33, metal = 0x8999a5, chrome = 0xc9d0d5, glass = 0x2b4150;
-const lens = 0xc9d6de, red = 0xa8141f, amber = 0xf09a2a;
+const paint = 0xa3adb8, dark = 0x1c2025, trim = 0x2a2e33, metal = 0x8999a5, chrome = 0xc9d0d5, glass = 0x2b4150;
+const lens = 0xc9d6de, red = 0xa8141f, amber = 0xf09a2a, steel = 0x24292f;
 const sideX = { left: -1, right: 1 };
 
 // Fox 2003–2009 (BR): 3,83 × 1,64 × 1,54 m, entre-eixos 2,465 m, pneu 175/70 R14. Escala ≈ 1,07 unidade/m.
@@ -17,7 +17,7 @@ const hoodEdge = z => 1.085 - (z - .92) / 1.06 * .19;
 const glassX = y => .81 - (y - 1.085) / .53 * .165;
 const aEdge = y => .9 - (y - 1.085) / .53 * .86;
 const cEdge = y => -1.1 + (y - 1.13) * .3;
-const hatchHalf = y => .6 - .05 * clamp01((y - 1.13) / .47);
+const hatchHalf = y => y < 1.14 ? .54 : .66 - .06 * clamp01((y - 1.14) / .46);
 function halfWidth(y, z) {
   const t = Math.min(1.1, Math.abs(y - .66) / .425);
   let w = .875 - .065 * t * t;
@@ -69,6 +69,7 @@ const shifts = [
   [/^suspension\.(bushings|shock|spring)/, [0, -.05, 0]]
 ];
 const packageShift = id => shifts.find(([pattern]) => pattern.test(id))?.[1];
+const VW_LOGO = [[[-.034, .048], [0, -.012]], [[0, -.012], [.034, .048]], [[-.05, .02], [-.025, -.045]], [[-.025, -.045], [0, 0]], [[0, 0], [.025, -.045]], [[.025, -.045], [.05, .02]]];
 const roofY = (x, w) => ROOF + .065 * (1 - (x / w) ** 2);
 
 export function makeFox(sideDoors = 4) {
@@ -214,16 +215,20 @@ export function makeFox(sideDoors = 4) {
       const y = lerp(1.565, ROOF + .02, v), hh = hatchHalf(y) + .02 * v, x = (u * 2 - 1) * hh;
       return [x, y, zBack(x, Math.min(y, 1.6)) - .012 - .05 * v];
     });
-    const plateZ = zBack(0, .86) - .012;
-    box([0, .86, plateZ], [.43, .14, .012], 0xc8cdd0);
-    box([0, .86, plateZ - .007], [.39, .05, .004], 0x3a3f45);
-    ring([0, 1.03, zBack(0, 1.03) - .01], .05, .007, chrome, 'z');
-    tube([[-.026, 1.055, zBack(0, 1.03) - .012], [0, 1.012, zBack(0, 1.03) - .012]], .005, chrome);
-    tube([[0, 1.012, zBack(0, 1.03) - .012], [.026, 1.055, zBack(0, 1.03) - .012]], .005, chrome);
-    box([0, .955, zBack(0, .955) - .01], [.22, .03, .02], dark);
+    const ly = .99, lz = zBack(0, ly) - .012, scale = .95;
+    ring([0, ly, lz], .06, .008, chrome, 'z');
+    for (const [a, b] of VW_LOGO) tube([[a[0] * scale, ly + a[1] * scale, lz - .002], [b[0] * scale, ly + b[1] * scale, lz - .002]], .005, chrome);
+    box([.36, .99, zBack(.36, .99) - .008], [.08, .022, .006], chrome);
+    box([-.36, .99, zBack(.36, .99) - .008], [.11, .022, .006], chrome);
+    box([0, .9, zBack(0, .9) - .008], [.03, .03, .012], dark);
+    grid(20, 1, (u, v) => {
+      const y = lerp(.64, .655, v), x = (u * 2 - 1) * hatchHalf(y);
+      return [x, y, zBack(x, y) - .007];
+    }, dark);
   }, hatch);
-  part('exterior.window.rear', ({ grid }) => grid(10, 4, (u, v) => {
-    const y = lerp(1.15, 1.56, v), hh = hatchHalf(y) - .03, x = (u * 2 - 1) * hh;
+  part('exterior.window.rear', ({ grid }) => grid(24, 6, (u, v) => {
+    const a = u * Math.PI * 2, [px, py] = superellipse(0, 1.355, .61, .2, 4.5, 0, a, v);
+    const y = Math.min(1.575, py), x = px * (1 - .08 * (y - 1.15));
     return [x, y, zBack(x, y) - .006];
   }, glass), hatch);
   part('exterior.wiper.rear', ({ tube }) => {
@@ -243,24 +248,31 @@ export function makeFox(sideDoors = 4) {
       const y = lerp(.22, .62, v), z = lerp(archEdge(y, axleZ.front, 1), zFront(frontX(y), y), u);
       return [s * halfWidth(y, z), y, z];
     });
-    const shape = (cx, cy, a, b, p, color, out, slats) => {
-      grid(36, 4, (u, v) => { const [x, y] = superellipse(cx, cy, a, b, p, 0, u * Math.PI * 2, v); return onNose(x, y, out); }, color);
-      for (const dy of slats) tube([-.85, -.4, 0, .4, .85].map(k => { const x = cx + k * a * (1 - .25 * Math.abs(dy / b) ** 3); return onNose(x, cy + dy, out + .006); }), .006, trim);
-    };
-    shape(0, .715, .34, .085, 3.2, dark, .007, [-.03, .03]);
-    tube(Array.from({ length: 49 }, (_, i) => { const [x, y] = superellipse(0, .715, .348, .093, 3.2, 0, i / 48 * Math.PI * 2, 1); return onNose(x, y, .01); }), .007, chrome);
-    const logo = onNose(0, .72, .016);
+    const across = (y, half, out) => Array.from({ length: 9 }, (_, i) => { const x = (i / 8 * 2 - 1) * half; return onNose(x, y, out); });
+    for (const [y, half] of [[.795, .36], [.76, .375], [.725, .37]]) tube(across(y, half, .004), .011, dark);
+    tube(across(.632, frontX(.632) - .02, .003), .006, trim);
+    const logo = onNose(0, .76, .022);
     ring(logo, .062, .009, chrome, 'z');
-    box([logo[0], logo[1], logo[2] - .004], [.1, .1, .004], 0x2d3640);
-    for (const [p0, p1] of [[[-.034, .048], [0, -.012]], [[0, -.012], [.034, .048]], [[-.05, .02], [-.025, -.045]], [[-.025, -.045], [0, 0]], [[0, 0], [.025, -.045]], [[.025, -.045], [.05, .02]]])
-      tube([[p0[0], logo[1] + p0[1], logo[2]], [p1[0], logo[1] + p1[1], logo[2]]], .0055, chrome);
-    shape(0, .38, .5, .085, 3, dark, .006, [-.03, .02]);
+    box([logo[0], logo[1], logo[2] - .006], [.1, .1, .004], 0x2d3640);
+    for (const [p0, p1] of VW_LOGO) tube([[p0[0], logo[1] + p0[1], logo[2]], [p1[0], logo[1] + p1[1], logo[2]]], .0055, chrome);
+    grid(24, 3, (u, v) => {
+      const y = lerp(.3, .43, v), x = (u * 2 - 1) * lerp(.4, .44, v);
+      return onNose(x, y, .004);
+    }, dark);
+    for (const y of [.335, .365, .395]) tube(across(y, .41, .01), .008, paint);
     for (const s of [-1, 1]) {
-      const x = s * .66;
-      grid(24, 2, (u, v) => { const [px, py] = superellipse(x, .38, .075, .05, 2.4, 0, u * Math.PI * 2, v); return onNose(px, py, .005); }, trim);
+      grid(12, 3, (u, v) => {
+        const y = lerp(.3, .42, v), x = s * lerp(.52, .7 - .04 * v, u);
+        return onNose(x, y, .004);
+      }, dark);
+      for (const y of [.33, .36, .39]) tube([onNose(s * .53, y, .01), onNose(s * .68, y, .01)], .007, paint);
     }
-    box([0, .545, zFront(0, .545) + .01], [.43, .135, .012], 0xc8cdd0);
-    box([0, .545, zFront(0, .545) + .003], [.39, .05, .006], 0x3a3f45);
+    box([0, .52, zFront(0, .52) + .01], [.43, .135, .012], 0xc8cdd0);
+    box([0, .52, zFront(0, .52) + .003], [.39, .05, .006], 0x3a3f45);
+    grid(32, 1, (u, v) => {
+      const y = lerp(.22, .26, v), x = (u * 2 - 1) * (frontX(y) - .01);
+      return onNose(x, y, .004);
+    }, trim);
   });
   part('exterior.bumper.rear', ({ grid, box }) => {
     const xc = y => corner(y, zb);
@@ -273,11 +285,12 @@ export function makeFox(sideDoors = 4) {
       const y = lerp(.22, .64, v), z = lerp(archEdge(y, axleZ.rear, -1), zb(xc(y), y), u);
       return [s * halfWidth(y, z), y, z];
     });
+    box([0, .49, zb(0, .49) - .012], [.43, .135, .012], 0xc8cdd0);
+    box([0, .49, zb(0, .49) - .019], [.39, .05, .004], 0x3a3f45);
     grid(24, 1, (u, v) => {
-      const y = lerp(.4, .47, v), x = (u * 2 - 1) * (xc(y) - .02);
-      return [x, y, zb(x, y) - .006];
+      const y = lerp(.225, .3, v), x = (u * 2 - 1) * (xc(y) - .03);
+      return [x, y, zb(x, y) - .005];
     }, trim);
-    for (const s of [-1, 1]) box([s * .55, .435, zb(.55, .435) - .012], [.1, .03, .008], red);
   });
 
   for (const [side, sign] of Object.entries(sideX)) {
@@ -288,34 +301,38 @@ export function makeFox(sideDoors = 4) {
 
     part('exterior.mirror.' + side, ({ ball, box }) => {
       box([sign * .9, 1.135, .74], [.09, .05, .08]);
-      ball([sign * .99, 1.165, .72], [.11, .075, .088], paint);
+      ball([sign * .99, 1.165, .72], [.11, .075, .088], trim);
       ball([sign * 1.0, 1.165, .655], [.088, .058, .016], 0x9fb4c0);
     }, frontHinge);
 
     part('exterior.headlight.' + side, ({ grid, ball, ring }) => {
       const at = (angle, r, out) => {
-        let [x, y] = superellipse(.6, .79, .23, .095, 2.3, .2, angle, r);
-        y = .785 + (y - .785) * lerp(.7, 1.2, clamp01((x - .4) / .42));
+        let [x, y] = superellipse(.6, .765, .2, .058, 2.6, .1, angle, r);
+        y = .765 + (y - .765) * lerp(.85, 1.25, clamp01((x - .4) / .4));
         const c = frontX(y) - .006;
         if (x <= c) return [sign * x, y, zFront(x, y) + out];
-        return [sign * (c + out), y, zFront(c, y) - (x - c) * 1.6];
+        return [sign * (c + out), y, zFront(c, y) - (x - c) * 1.8];
       };
       grid(40, 5, (u, v) => at(u * Math.PI * 2, v, .012), lens);
-      grid(40, 1, (u, v) => at(u * Math.PI * 2, lerp(1, 1.06, v), .011), trim);
-      for (const [x, y, r] of [[.5, .77, .052], [.665, .8, .058]]) {
+      grid(40, 1, (u, v) => at(u * Math.PI * 2, lerp(1, 1.07, v), .011), trim);
+      for (const [x, y, r] of [[.53, .76, .045], [.68, .775, .04]]) {
         const p = [sign * x, y, zFront(x, y) + .016];
-        ball(p, [r, r, .018], 0xe8f1f5);
-        ring(p, r + .006, .006, chrome, 'z');
+        ball(p, [r, r, .016], 0xe8f1f5);
+        ring(p, r + .005, .005, chrome, 'z');
       }
     });
-    part('exterior.tail_light.' + side, ({ grid, box }) => {
-      grid(6, 10, (u, v) => {
-        const y = lerp(.66, 1.38, v), p = cornerPoint(sign, y, lerp(.42, 1, u)), q = cornerPoint(sign, y, lerp(.42, 1, u) - .01);
-        const nx = p[2] - q[2], nz = -(p[0] - q[0]), n = Math.hypot(nx, nz) || 1;
-        return [p[0] + sign * Math.abs(nx / n) * .008, y, p[2] - Math.abs(nz / n) * .008];
+    const lampAt = (y, t, out = .008) => {
+      const p = cornerPoint(sign, y, t), q = cornerPoint(sign, y, t - .01);
+      const nx = p[2] - q[2], nz = -(p[0] - q[0]), n = Math.hypot(nx, nz) || 1;
+      return [p[0] + sign * Math.abs(nx / n) * out, y, p[2] - Math.abs(nz / n) * out];
+    };
+    part('exterior.tail_light.' + side, ({ grid, ball }) => {
+      grid(10, 10, (u, v) => {
+        const y = lerp(.83, 1.15, v), round = .12 * (1 - Math.sin(Math.PI * v)) ** 2;
+        return lampAt(y, lerp(.3 + round, 1 - round * .4, u));
       }, red);
-      const p = cornerPoint(sign, .86, .9);
-      box([p[0] - sign * .005, .86, p[2] - .012], [.11, .07, .01], 0xe7e9ea);
+      const p = lampAt(.9, .82, .014);
+      ball(p, [.045, .045, .045], 0xe7e9ea);
     });
 
     for (const [axle, z] of Object.entries(axleZ)) {
@@ -348,6 +365,11 @@ export function makeFox(sideDoors = 4) {
             const y = lerp(belt(0), ROOF - .01, v);
             return glassPoint(lerp(rearAt(y), glassFront(y), u), y, .004);
           }, glass);
+          if (front) grid(4, 4, (u, v) => {
+            const y = lerp(belt(.8), 1.27, v), zf = glassFront(y);
+            return glassPoint(lerp(Math.max(zf - .2 * (1 - v), zf - .02), zf, u), y, .009);
+          }, dark);
+          else tube([glassPoint(-.86, belt(-.86), .012), glassPoint(-.82, ROOF - .005, .012)], .012);
           const pillarZ = front ? frontDoorEnd : -.205;
           grid(1, 5, (u, v) => {
             const y = lerp(belt(pillarZ), ROOF, v);
@@ -389,6 +411,10 @@ export function makeFox(sideDoors = 4) {
           const y = lerp(belt(-1.4), ROOF, v), zs = cEdge(y) - .015, ze = Math.max(-1.8, zBack(glassX(y), y) + .17);
           return glassPoint(lerp(zs, ze, u), y);
         });
+        if (sign > 0) grid(20, 2, (u, v) => {
+          const a = u * Math.PI * 2, zz = -1.43 + .075 * Math.cos(a) * v, y = 1.0 + .075 * Math.sin(a) * v;
+          return sidePoint(zz, y, .005);
+        });
         if (twoDoors) grid(1, 5, (u, v) => {
           const y = lerp(belt(-.5), ROOF, v);
           return glassPoint(lerp(-.555, frontDoorEnd + .035, u), y, .002);
@@ -402,8 +428,8 @@ export function makeFox(sideDoors = 4) {
           }, amber);
           box([sign * (halfWidth(.85, 1.66) + .006), .85, 1.66], [.008, .025, .06], amber);
         } else {
-          const p = cornerPoint(sign, 1.0, .82);
-          box([p[0] + sign * .002, 1.0, p[2] - .014], [.1, .06, .01], amber);
+          const p = lampAt(1.06, .72, .012);
+          box(p, [.09, .045, .012], amber);
         }
       });
       part('exterior.tire.' + key, ({ ring, cylinder }) => {
@@ -411,16 +437,20 @@ export function makeFox(sideDoors = 4) {
         cylinder([sign * TRACK, WY, z], .64, .17, 0x191d25, 'x');
         ring([sign * (TRACK + .07), WY, z], .262, .022, 0x23282e);
       });
-      part('exterior.wheel.' + key, ({ ring, cylinder, box, ball }) => {
-        const x = sign * (TRACK + .078);
-        cylinder([x, WY, z], .37, .018, chrome, 'x');
-        ring([x + sign * .006, WY, z], .178, .014, chrome);
-        ring([x + sign * .008, WY, z], .118, .01, 0xaab3ba);
+      part('exterior.wheel.' + key, ({ ring, cylinder, ball }) => {
+        const x = sign * (TRACK + .07);
+        cylinder([x, WY, z], .38, .02, steel, 'x');
+        ring([x + sign * .008, WY, z], .186, .012, steel);
+        ring([x + sign * .009, WY, z], .1, .016, 0x30363d);
         for (let j = 0; j < 8; j++) {
-          const a = j * Math.PI / 4;
-          box([x + sign * .007, WY + .145 * Math.cos(a), z + .145 * Math.sin(a)], [.006, .052, .022], 0x3b434b, [a, 0, 0]);
+          const a = (j + .5) * Math.PI / 4;
+          cylinder([x + sign * .008, WY + .142 * Math.cos(a), z + .142 * Math.sin(a)], .045, .006, 0x0b0d10, 'x');
         }
-        ball([x + sign * .012, WY, z], [.018, .055, .055], 0xaab3ba);
+        cylinder([x + sign * .012, WY, z], .075, .012, 0x30363d, 'x');
+        for (let j = 0; j < 4; j++) {
+          const a = j * Math.PI / 2 + Math.PI / 4;
+          ball([x + sign * .02, WY + .045 * Math.cos(a), z + .045 * Math.sin(a)], [.008, .011, .011], metal);
+        }
       });
       const sx = sign * .6;
       part('suspension.shock.' + key, ({ cylinder }) => {
