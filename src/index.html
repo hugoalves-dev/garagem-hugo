@@ -23,6 +23,7 @@
         <button class="nav-item" data-view="registros"><span class="nav-icon">▤</span> Inspeções <span class="nav-count" id="nav-record-count">0</span></button>
         <button class="nav-item" data-view="testes"><span class="nav-icon">◉</span> Testes em casa</button>
         <button class="nav-item" data-view="profissionais"><span class="nav-icon">⚒</span> Oficina & autoelétrica</button>
+        <button class="nav-item" data-view="scanner"><span class="nav-icon">⌕</span> Car Scanner <span class="nav-count" id="nav-scanner-count">0</span></button>
         <button class="nav-item" data-view="abastecimentos"><span class="nav-icon">⛽</span> Abastecimentos</button>
         <button class="nav-item" data-view="linha-do-tempo"><span class="nav-icon">◷</span> Linha do tempo</button>
       </nav>
@@ -105,6 +106,12 @@
         <div class="guide-grid" id="pro-tests"></div>
       </section>
 
+      <section class="page" id="view-scanner">
+        <div class="page-heading"><div><div class="eyebrow">OBD2 · CAR SCANNER</div><h1>Car Scanner</h1><p class="subheading">Importe gravações (.brc) ou o backup do app (.cbz). A garagem guarda um resumo e gráficos reduzidos de cada trajeto.</p></div><button class="button primary" data-action="import-scanner"><span>⇧</span> Importar do Car Scanner</button></div>
+        <div class="fuel-stats" id="scanner-stats"></div>
+        <div class="record-grid" id="scanner-list"></div>
+      </section>
+
       <section class="page" id="view-abastecimentos">
         <div class="page-heading"><div><div class="eyebrow">ETANOL</div><h1>Abastecimentos</h1><p class="subheading">A média só aparece quando existe um intervalo confiável entre tanques cheios.</p></div><button class="button primary" data-action="new-fuel">＋ Registrar abastecimento</button></div>
         <div class="fuel-callout"><div class="fuel-visual">⛽</div><div><strong>Como calcular sem chute</strong><p>Marque “tanque cheio” nos dois abastecimentos que delimitam o intervalo. Informe litros e odômetro; a média será a distância percorrida dividida pelos litros abastecidos entre eles.</p></div></div>
@@ -113,13 +120,14 @@
 
       <section class="page" id="view-linha-do-tempo">
         <div class="page-heading"><div><div class="eyebrow">HISTÓRICO</div><h1>Linha do tempo</h1><p class="subheading">Inspeções, sintomas e serviços registrados em ordem cronológica.</p></div><button class="button primary" data-action="new-record">＋ Novo registro</button></div>
-        <div class="timeline-filters"><select id="timeline-filter"><option value="">Tudo</option><option value="inspecao">Inspeções e sintomas</option><option value="servico">Serviços concluídos</option><option value="abastecimento">Abastecimentos</option><option value="lembrete">Lembretes</option></select><span id="timeline-count"></span></div><div id="timeline" class="timeline"></div>
+        <div class="timeline-filters"><select id="timeline-filter"><option value="">Tudo</option><option value="inspecao">Inspeções e sintomas</option><option value="servico">Serviços concluídos</option><option value="abastecimento">Abastecimentos</option><option value="lembrete">Lembretes</option><option value="scanner">Car Scanner</option></select><span id="timeline-count"></span></div><div id="timeline" class="timeline"></div>
       </section>
     </main>
   </div>
 
   <div class="modal-backdrop" id="modal-backdrop" hidden><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><div><div class="eyebrow" id="modal-eyebrow">GARAGEM</div><h2 id="modal-title">Novo registro</h2></div><button class="icon-button" data-action="close-modal" aria-label="Fechar">×</button></div><div class="modal-content" id="modal-content"></div><div class="modal-actions" id="modal-actions"></div></section></div>
   <input id="restore-file" type="file" accept="application/json,.json" hidden>
+  <input id="scanner-file" type="file" accept=".brc,.cbz" multiple hidden>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

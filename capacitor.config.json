@@ -1,0 +1,17 @@
+{
+  "appId": "dev.hugojava.garagem",
+  "appName": "Garagem",
+  "webDir": "capacitor-shell",
+  "server": {
+    "url": "https://garagem-hugo.hugoalves-java.workers.dev",
+    "allowNavigation": ["garagem-hugo.hugoalves-java.workers.dev"],
+    "errorPath": "index.html"
+  },
+  "plugins": {
+    "SystemBars": { "insetsHandling": "disable" }
+  },
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false
+  }
+}

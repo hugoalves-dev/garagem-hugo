@@ -1,5 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import { html, css } from './ui.js';
+import { applyMutation, emptyState } from './garage.js';
+import { handleMcp } from './mcp.js';
+import { androidLogin } from './android.js';
 
 const MAX_STATE_BYTES = 2 * 1024 * 1024;
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -30,16 +33,43 @@ export class GarageState extends DurableObject {
     `);
   }
 
+  readState() {
+    const rows = this.ctx.storage.sql.exec('SELECT state_json, revision, updated_at FROM garage_state WHERE id = 1').toArray();
+    return rows.length ? { state: JSON.parse(rows[0].state_json), revision: Number(rows[0].revision), updatedAt: rows[0].updated_at } : { state: null, revision: 0 };
+  }
+
+  writeState(state, revision) {
+    const updatedAt = new Date().toISOString();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO garage_state (id, state_json, revision, updated_at)
+       VALUES (1, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json,
+         revision = excluded.revision, updated_at = excluded.updated_at`,
+      JSON.stringify(state), revision, updatedAt
+    );
+    return updatedAt;
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
 
+    // Escritas do MCP: leitura, mudança e gravação no mesmo turno do Durable Object (sem corrida entre elas).
+    if (url.pathname === '/mutate' && request.method === 'POST') {
+      const { op, input } = await request.json();
+      const current = this.readState();
+      try {
+        const { state, result } = applyMutation(current.state, op, input);
+        const revision = current.revision + 1;
+        const updatedAt = this.writeState(state, revision);
+        return json({ result, revision, updatedAt });
+      } catch (error) {
+        return json({ error: error.message }, 422);
+      }
+    }
+
     if (url.pathname === '/state') {
       if (request.method === 'GET') {
-        const rows = this.ctx.storage.sql.exec(
-          'SELECT state_json, revision, updated_at FROM garage_state WHERE id = 1'
-        ).toArray();
-        if (!rows.length) return json({ state: null, revision: 0 });
-        return json({ state: JSON.parse(rows[0].state_json), revision: rows[0].revision, updatedAt: rows[0].updated_at });
+        return json(this.readState());
       }
 
       if (request.method === 'PUT') {
@@ -52,19 +82,15 @@ export class GarageState extends DurableObject {
         if (!state || typeof state !== 'object' || !Array.isArray(state.records) || !Array.isArray(state.refuels) || !Array.isArray(state.reminders)) {
           return json({ error: 'Invalid garage state.' }, 400);
         }
-        if (state.records.length > 1000 || state.refuels.length > 3000 || state.reminders.length > 1000) {
+        if (state.scannerSessions !== undefined && !Array.isArray(state.scannerSessions)) return json({ error: 'Invalid garage state.' }, 400);
+        if (state.records.length > 1000 || state.refuels.length > 3000 || state.reminders.length > 1000 || (state.scannerSessions?.length || 0) > 400) {
           return json({ error: 'Garage capacity exceeded.' }, 413);
         }
-        const current = this.ctx.storage.sql.exec('SELECT revision FROM garage_state WHERE id = 1').toArray();
-        const revision = current.length ? Number(current[0].revision) + 1 : 1;
-        const updatedAt = new Date().toISOString();
-        this.ctx.storage.sql.exec(
-          `INSERT INTO garage_state (id, state_json, revision, updated_at)
-           VALUES (1, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json,
-             revision = excluded.revision, updated_at = excluded.updated_at`,
-          JSON.stringify(state), revision, updatedAt
-        );
+        const current = this.readState().revision;
+        const base = request.headers.get('x-base-revision');
+        if (base !== null && Number(base) !== current) return json({ error: 'State changed elsewhere.', revision: current }, 409);
+        const revision = current + 1;
+        const updatedAt = this.writeState(state, revision);
         return json({ saved: true, revision, updatedAt });
       }
       return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET, PUT' });
@@ -109,12 +135,30 @@ export class GarageState extends DurableObject {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const stub = () => env.GARAGE_STATE.get(env.GARAGE_STATE.idFromName('garagem-hugo'));
+    const sameOrigin = () => { const origin = request.headers.get('origin'); return !origin || origin === url.origin; };
+
+    if (url.pathname === '/mcp') {
+      // A especificação exige validar Origin (DNS rebinding). Clientes MCP de servidor não mandam Origin.
+      if (!sameOrigin()) return new Response('Cross-origin requests are not allowed.', { status: 403 });
+      const garage = stub();
+      return handleMcp(request, {
+        async read() { return (await (await garage.fetch('https://garage-state.internal/state')).json()).state || emptyState(); },
+        async mutate(op, input) {
+          const response = await garage.fetch('https://garage-state.internal/mutate', { method: 'POST', body: JSON.stringify({ op, input }) });
+          const body = await response.json();
+          if (!response.ok) throw new Error(body.error || 'Falha ao gravar.');
+          return body.result;
+        }
+      });
+    }
+    if (url.pathname === '/api/auth/android') return androidLogin(request, url);
+
     if (url.pathname.startsWith('/api/')) {
-      const origin = request.headers.get('origin');
-      if (origin && origin !== url.origin) return new Response('Cross-origin requests are not allowed.', { status: 403 });
-      const stub = env.GARAGE_STATE.get(env.GARAGE_STATE.idFromName('garagem-hugo'));
+      if (!sameOrigin()) return new Response('Cross-origin requests are not allowed.', { status: 403 });
+      if (!/^\/api\/(state|photos\/[^/]+)$/.test(url.pathname)) return new Response('Not found.', { status: 404 });
       const target = new URL(url.pathname.slice(4) + url.search, 'https://garage-state.internal');
-      return stub.fetch(new Request(target, request));
+      return stub().fetch(new Request(target, request));
     }
 
     if (url.pathname.startsWith('/assets/')) return env.ASSETS.fetch(request);
