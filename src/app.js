@@ -69,6 +69,8 @@ let toastTimer;
 let remoteReady = false;
 let localRevision = 0;
 let remoteQueue = Promise.resolve();
+let remoteRevision = 0;
+let pendingSaves = 0;
 const $ = (selector, root) => (root || document).querySelector(selector);
 const $$ = (selector, root) => Array.from((root || document).querySelectorAll(selector));
 function save() {
@@ -100,31 +102,54 @@ async function deletePhoto(id) {
   try { const db = await openDb(); await new Promise(resolve => { const tx = db.transaction(DB_STORE, 'readwrite'); tx.objectStore(DB_STORE).delete(id); tx.oncomplete = resolve; tx.onerror = resolve; }); } catch (_) {}
   if (remoteReady) fetch('/api/photos/' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => {});
 }
+function adoptRemote(remote) {
+  state = remote.state; remoteRevision = remote.revision || 0;
+  localStorage.setItem(STORE_KEY, JSON.stringify(state));
+  renderAll();
+}
+async function fetchRemote() {
+  const response = await fetch('/api/state', { cache: 'no-store' });
+  if (!response.ok) throw new Error('state load failed');
+  return response.json();
+}
 function queueRemoteSave() {
   const snapshot = JSON.stringify(state);
+  pendingSaves++;
   remoteQueue = remoteQueue.catch(() => {}).then(async () => {
-    const response = await fetch('/api/state', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: snapshot });
+    const response = await fetch('/api/state', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Base-Revision': String(remoteRevision) }, body: snapshot });
+    if (response.status === 409) {
+      const remote = await fetchRemote();
+      if (remote.state) adoptRemote(remote);
+      showToast('A garagem mudou em outro lugar (outro aparelho ou agente MCP). Os dados foram atualizados: refaça a última alteração.');
+      return;
+    }
     if (!response.ok) throw new Error('state save failed');
-  }).catch(() => showToast('Não consegui sincronizar. Seus dados continuam salvos neste navegador.'));
+    remoteRevision = (await response.json()).revision;
+  }).catch(() => showToast('Não consegui sincronizar. Seus dados continuam salvos neste navegador.')).finally(() => { pendingSaves--; });
+}
+async function refreshRemote() {
+  if (!remoteReady || pendingSaves) return;
+  try {
+    const startRevision = localRevision, remote = await fetchRemote();
+    if (remote.state && remote.revision !== remoteRevision && localRevision === startRevision && !pendingSaves) adoptRemote(remote);
+  } catch (_) {}
 }
 async function initializeRemote() {
   const startRevision = localRevision;
   try {
-    const response = await fetch('/api/state', { cache: 'no-store' });
-    if (!response.ok) throw new Error('state load failed');
-    const remote = await response.json();
-    if (remote.state && localRevision === startRevision) {
-      state = remote.state;
-      localStorage.setItem(STORE_KEY, JSON.stringify(state));
-      renderAll();
-    } else {
+    const remote = await fetchRemote();
+    if (remote.state && localRevision === startRevision) adoptRemote(remote);
+    else {
       const body = JSON.stringify(state);
       const saved = await fetch('/api/state', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
       if (!saved.ok) throw new Error('initial state save failed');
+      remoteRevision = (await saved.json()).revision;
     }
     remoteReady = true;
     showToast('Sincronização segura ativada.');
   } catch (_) {
+    const login = window.Capacitor?.Plugins?.AccessLogin;
+    if (login && navigator.onLine) return login.signIn();
     showToast('Sem conexão com a garagem na nuvem. O navegador mantém uma cópia local.');
   }
 }
@@ -433,3 +458,4 @@ function bindEvents() {
   $('#modal-backdrop').addEventListener('click', e => { if (e.target.id === 'modal-backdrop') closeModal(); }); document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal-backdrop').hidden) closeModal(); });
 }
 bindEvents(); renderAll(); initializeRemote();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshRemote(); });
