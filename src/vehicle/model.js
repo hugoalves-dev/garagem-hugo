@@ -2,13 +2,81 @@ import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { byId, components, isRearDoor } from './catalog.js';
 
-const paint = 0xb52b37, dark = 0x242d37, metal = 0x8999a5, glass = 0x39586b;
+const paint = 0x868b91, dark = 0x1c2025, trim = 0x2a2e33, metal = 0x8999a5, chrome = 0xc9d0d5, glass = 0x2b4150;
+const lens = 0xc9d6de, red = 0xa8141f, amber = 0xf09a2a;
 const sideX = { left: -1, right: 1 };
-const axleZ = { front: 1.18, rear: -1.22 };
+
+// Fox 2003–2009 (BR): 3,83 × 1,64 × 1,54 m, entre-eixos 2,465 m, pneu 175/70 R14. Escala ≈ 1,07 unidade/m.
+const axleZ = { front: 1.30, rear: -1.34 };
+const WY = .317, ARCH = .385, TRACK = .765;
+const clamp01 = t => Math.min(1, Math.max(0, t));
+const lerp = (a, b, t) => a + (b - a) * t;
+const belt = z => 1.085 + .045 * clamp01((.9 - z) / 2.7);
+const ROOF = 1.6;
+const hoodEdge = z => 1.085 - (z - .92) / 1.06 * .19;
+const glassX = y => .81 - (y - 1.085) / .53 * .165;
+const aEdge = y => .9 - (y - 1.085) / .53 * .86;
+const cEdge = y => -1.1 + (y - 1.13) * .3;
+const hatchHalf = y => .6 - .05 * clamp01((y - 1.13) / .47);
+function halfWidth(y, z) {
+  const t = Math.min(1.1, Math.abs(y - .66) / .425);
+  let w = .875 - .065 * t * t;
+  for (const a of [1.30, -1.34]) w += .012 * Math.exp(-(((z - a) / .45) ** 2)) * clamp01((.95 - y) / .3);
+  if (z > 1.5) w -= .17 * ((z - 1.5) / .58) ** 2;
+  if (z < -1.5) w -= .13 * ((-1.5 - z) / .48) ** 2;
+  return w;
+}
+function corner(y, zAt) {
+  let x = .8;
+  for (let i = 0; i < 8; i++) x = halfWidth(y, zAt(x, y));
+  return x;
+}
+function superellipse(cx, cy, a, b, p, tilt, angle, r) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  const x = Math.sign(c) * Math.abs(c) ** (2 / p) * a * r, y = Math.sign(s) * Math.abs(s) ** (2 / p) * b * r;
+  return [cx + x * Math.cos(tilt) - y * Math.sin(tilt), cy + x * Math.sin(tilt) + y * Math.cos(tilt)];
+}
+function arch(z) {
+  for (const a of Object.values(axleZ)) {
+    const d = z - a;
+    if (Math.abs(d) < ARCH) return .3 + Math.sqrt(ARCH * ARCH - d * d);
+  }
+  return .3;
+}
+const sideBottom = z => Math.max(arch(z), z > axleZ.front + .214 || z < axleZ.rear - .214 ? .62 : .3);
+const archEdge = (y, axle, dir) => axle + dir * Math.sqrt(Math.max(0, ARCH * ARCH - Math.max(0, y - .3) ** 2));
+const zFront = (x, y) => 2.09 - .2 * (Math.abs(x) / .84) ** 2.4 - (y < .62 ? .35 * Math.max(0, .36 - y) : .3 * (y - .62));
+function zRear(y) {
+  if (y < .64) return -1.98 + .3 * Math.max(0, .36 - y);
+  if (y < 1.13) return lerp(-1.94, -1.875, (y - .64) / .49);
+  return lerp(-1.875, -1.63, (y - 1.13) / .47);
+}
+const zBack = (x, y) => zRear(y) + .17 * (Math.abs(x) / .84) ** 2.6;
+function cornerPoint(sign, y, t) {
+  const xs = y < belt(-1.8) ? halfWidth(y, -1.8) : glassX(y), hh = hatchHalf(y);
+  const z0 = Math.max(-1.8, zBack(xs, y) + .17);
+  const p = [[xs, z0], [xs, zBack(xs, y)], [hh, zBack(hh, y)]];
+  const u = 1 - t, x = u*u*p[0][0] + 2*u*t*p[1][0] + t*t*p[2][0], z = u*u*p[0][1] + 2*u*t*p[1][1] + t*t*p[2][1];
+  return [sign * x, y, z];
+}
+// Pacotes mecânicos foram desenhados para a carroceria antiga; estes deslocamentos os mantêm dentro da nova.
+const shifts = [
+  [/^(engine|cooling)\.|^brakes\.fluid/, [0, -.1, .1]],
+  [/^(interior|electrical|underbody)\./, [0, -.12, 0]],
+  [/^suspension\.(front|driveshafts|cv_joints)$/, [0, -.05, .12]],
+  [/^suspension\.steering$/, [0, -.08, .1]],
+  [/^suspension\.rear$/, [0, -.05, -.07]],
+  [/^suspension\.(bushings|shock|spring)/, [0, -.05, 0]]
+];
+const packageShift = id => shifts.find(([pattern]) => pattern.test(id))?.[1];
+const roofY = (x, w) => ROOF + .065 * (1 - (x / w) ** 2);
 
 export function makeFox(sideDoors = 4) {
   const root = new T.Group(), parts = new Map(), hinges = new Map();
+  const twoDoors = sideDoors === 2;
+  const frontDoorEnd = twoDoors ? -.5 : -.2;
   function part(id, factory, hinge) {
+    const shift = packageShift(id);
     const component = byId.get(id);
     const pivot = new T.Group();
     const group = new T.Group();
@@ -18,11 +86,12 @@ export function makeFox(sideDoors = 4) {
       group.position.copy(pivot.position).negate();
       hinges.set(id, { pivot, ...hinge });
     }
+    if (shift) group.position.add(new T.Vector3(...shift));
     pivot.add(group); root.add(pivot);
     const meshes = [];
     function mesh(geometry, color, position, rotation) {
       const object = new T.Mesh(geometry, new T.MeshStandardMaterial({
-        color, roughness: color === paint ? 0.48 : color === glass ? 0.5 : 0.65, metalness: color === paint ? 0.32 : 0.15,
+        color, roughness: color === paint ? .44 : color === chrome ? .3 : color === glass ? .12 : .62, metalness: color === paint ? .35 : color === chrome ? .75 : .15,
         side: T.DoubleSide
       }));
       object.position.set(...position);
@@ -33,15 +102,15 @@ export function makeFox(sideDoors = 4) {
     }
     const box = (position, size, color = dark, rotation) => mesh(new T.BoxGeometry(...size), color, position, rotation);
     const cylinder = (position, diameter, depth, color = metal, axis = 'y') => mesh(
-      new T.CylinderGeometry(diameter / 2, diameter / 2, depth, 20), color, position,
+      new T.CylinderGeometry(diameter / 2, diameter / 2, depth, 24), color, position,
       axis === 'x' ? [0, 0, Math.PI / 2] : axis === 'z' ? [Math.PI / 2, 0, 0] : null
     );
     const ring = (position, radius, tube, color = dark, axis = 'x') => mesh(
-      new T.TorusGeometry(radius, tube, 10, 32), color, position,
+      new T.TorusGeometry(radius, tube, 12, 40), color, position,
       axis === 'x' ? [0, Math.PI / 2, 0] : axis === 'y' ? [Math.PI / 2, 0, 0] : null
     );
     const ball = (position, size, color = metal) => {
-      const sphere = mesh(new T.SphereGeometry(1, 16, 10), color, position);
+      const sphere = mesh(new T.SphereGeometry(1, 20, 12), color, position);
       sphere.scale.set(...size);
     };
     function panel(points, color = paint) {
@@ -54,11 +123,24 @@ export function makeFox(sideDoors = 4) {
       geometry.computeVertexNormals();
       mesh(geometry, color, [0, 0, 0]);
     }
+    function grid(nu, nv, at, color = paint) {
+      const positions = [], index = [];
+      for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) positions.push(...at(i / nu, j / nv));
+      for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+        const a = j * (nu + 1) + i, c = a + nu + 1;
+        index.push(a, c, a + 1, a + 1, c, c + 1);
+      }
+      const geometry = new T.BufferGeometry();
+      geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
+      geometry.setIndex(index);
+      geometry.computeVertexNormals();
+      mesh(geometry, color, [0, 0, 0]);
+    }
     function tube(points, radius, color = dark) {
       const path = new T.CatmullRomCurve3(points.map(p => new T.Vector3(...p)));
       mesh(new T.TubeGeometry(path, Math.max(6, points.length * 3), radius, 8), color, [0, 0, 0]);
     }
-    factory({ box, cylinder, ring, ball, panel, tube });
+    factory({ box, cylinder, ring, ball, panel, grid, tube });
     if (meshes.length > 1) {
       const byColor = new Map();
       for (const mesh of meshes) {
@@ -91,148 +173,274 @@ export function makeFox(sideDoors = 4) {
     parts.set(id, { component, pivot, group, meshes, home: pivot.position.clone() });
   }
 
-  part('exterior.hood', ({ panel }) => panel([
-    [-.82, 1.03, 1.88], [-.51, 1.08, 2.01], [.51, 1.08, 2.01], [.82, 1.03, 1.88],
-    [.85, 1.28, .82], [.64, 1.32, .77], [-.64, 1.32, .77], [-.85, 1.28, .82]
-  ]), { point: [0, 1.29, .79], axis: 'x', angle: -1.03 });
-  part('exterior.roof', ({ panel, tube }) => {
-    panel([[-.69, 1.85, .24], [.69, 1.85, .24], [.72, 1.85, -.94], [.66, 1.78, -1.43], [-.66, 1.78, -1.43], [-.72, 1.85, -.94]]);
-    for (const x of [-1, 1]) tube([[x*.83, 1.28, .79], [x*.69, 1.85, .24], [x*.72, 1.85, -.94], [x*.66, 1.78, -1.43], [x*.84, 1.21, -1.81]], .034, paint);
-  });
-  part('exterior.windshield', ({ panel }) => panel([[-.80, 1.30, .78], [.80, 1.30, .78], [.66, 1.835, .24], [-.66, 1.835, .24]], glass));
-  const hatch = { point: [0, 1.78, -1.43], axis: 'x', angle: 1.15 };
-  part('exterior.trunk', ({ panel, box }) => {
-    panel([[-.83, 1.23, -1.82], [.83, 1.23, -1.82], [.81, .65, -1.91], [.59, .61, -1.98], [-.59, .61, -1.98], [-.81, .65, -1.91]]);
-    box([0, .83, -1.967], [.36, .115, .026], 0xd9e0e3);
-    box([0, 1.12, -1.855], [.14, .032, .026], dark);
-  }, hatch);
-  part('exterior.window.rear', ({ panel }) => panel([[-.73, 1.25, -1.826], [.73, 1.25, -1.826], [.62, 1.76, -1.455], [-.62, 1.76, -1.455]], glass), hatch);
-  const nose = x => 2.065 - .25 * (x / .89)**2;
-  part('exterior.bumper.front', ({ panel, box, cylinder, tube }) => {
-    for (let i = 0; i < 20; i++) {
-      const x = -.89 + i * .089, n = x + .089;
-      const contour = v => {
-        const edge = (v / .89)**2;
-        return [[v,.46+.08*edge,nose(v)-.067], [v,.57+.02*edge,nose(v)-.008],
-          [v,.87-.015*edge,nose(v)], [v,1.066-.053*edge,nose(v)-.056]];
-      };
-      const left = contour(x), right = contour(n);
-      for (let row = 0; row < 3; row++) panel([left[row],right[row],right[row+1],left[row+1]]);
+  const hoodHinge = { point: [0, 1.085, .92], axis: 'x', angle: -1.0 };
+  part('exterior.hood', ({ grid }) => grid(28, 18, (u, v) => {
+    const z0 = lerp(.925, 1.99, v), y0 = hoodEdge(z0), hw = halfWidth(y0, z0) - .012, x = (u * 2 - 1) * hw;
+    const y = y0 + .05 * (1 - (x / hw) ** 2) - .025 * v ** 3;
+    return [x, y, Math.min(z0, zFront(x, y0) - .006)];
+  }), hoodHinge);
+  part('exterior.washer_nozzles', ({ ball }) => {
+    for (const x of [-.34, .34]) ball([x, hoodEdge(1.0) + .035, 1.0], [.026, .013, .02], dark);
+  }, hoodHinge);
+
+  const wsHalf = t => lerp(.815, .66, t);
+  const windshieldAt = (u, v) => {
+    const w = wsHalf(v), x = (u * 2 - 1) * w, bulge = .03 * (1 - (x / w) ** 2);
+    return [x, lerp(1.09, roofY(x, w), v), lerp(.9, .04, v) + bulge];
+  };
+  part('exterior.windshield', ({ grid }) => grid(20, 8, windshieldAt, glass));
+  part('exterior.roof', ({ grid, tube }) => {
+    const w = glassX(ROOF);
+    grid(24, 18, (u, v) => {
+      const x = (u * 2 - 1) * w;
+      return [x, roofY(x, w) - .02 * v ** 6, lerp(.04 + .03 * (1 - (x / w) ** 2), -1.6, v)];
+    });
+    for (const s of [-1, 1]) {
+      tube([[s * .83, 1.085, .9], [s * .745, 1.35, .47], [s * w, ROOF + .005, .04]], .032, paint);
+      tube([[s * w, ROOF + .005, .04], [s * (w + .004), ROOF + .008, -.8], [s * w, ROOF - .005, -1.58]], .022, paint);
     }
-    const bars = (width, y, radius, color) => tube(
-      Array.from({ length:9 }, (_,i) => {
-        const x = (i/8-.5)*width;
-        return [x,y+.07*(x/.89)**2,nose(x)+.011];
-      }), radius,color);
-    for (const y of [.907,.952,.996]) bars(.88,y,.022,dark);
-    for (const y of [.931,.975]) bars(.87,y,.009,paint);
-    for (const y of [.548,.582,.615]) bars(.91,y,.013,dark);
-    for (const x of [-.62,.62]) box([x,.566,nose(x)+.006],[.19,.072,.028],dark,[0,x*.46,0]);
-    cylinder([0,.969,2.089], .122, .021, metal, 'z');
-    box([0,.747,2.068],[.32,.107,.024],0xd7e1e4);
-    box([0,.747,2.082],[.298,.085,.007],0x405566);
-  });
-  part('exterior.bumper.rear', ({ panel, box }) => {
-    panel([[-.88, .65, -1.80], [-.59, .68, -1.98], [.59, .68, -1.98], [.88, .65, -1.80],
-      [.84, .43, -1.81], [.57, .39, -1.95], [-.57, .39, -1.95], [-.84, .43, -1.81]]);
-    box([0, .48, -1.959], [.89, .06, .03], dark);
   });
   part('exterior.wiper.front', ({ tube }) => {
-    for (const x of [-.5, .19]) tube([[x, 1.315, .775], [x+.14, 1.38, .718], [x+.43, 1.4, .701]], .013);
+    for (const x of [-.48, .1]) tube([[x, 1.1, .885], [x + .18, 1.13, .84], [x + .44, 1.15, .81]], .012);
   });
-  part('exterior.wiper.rear', ({ tube }) => tube([[.05, 1.26, -1.832], [-.07, 1.34, -1.782], [-.48, 1.38, -1.753]], .013), hatch);
-  part('exterior.washer_nozzles', ({ ball }) => { for (const x of [-.4, .4]) ball([x, 1.315, .92], [.026, .013, .018], dark); },
-    { point: [0, 1.29, .79], axis: 'x', angle: -1.03 });
+
+  const hatch = { point: [0, ROOF, -1.6], axis: 'x', angle: 1.15 };
+  part('exterior.trunk', ({ grid, box, ring, tube }) => {
+    grid(20, 10, (u, v) => {
+      const y = lerp(.64, 1.135, v), hh = hatchHalf(y), x = (u * 2 - 1) * hh;
+      return [x, y, zBack(x, y) - .004];
+    });
+    grid(12, 2, (u, v) => {
+      const y = lerp(1.565, ROOF + .02, v), hh = hatchHalf(y) + .02 * v, x = (u * 2 - 1) * hh;
+      return [x, y, zBack(x, Math.min(y, 1.6)) - .012 - .05 * v];
+    });
+    const plateZ = zBack(0, .86) - .012;
+    box([0, .86, plateZ], [.43, .14, .012], 0xc8cdd0);
+    box([0, .86, plateZ - .007], [.39, .05, .004], 0x3a3f45);
+    ring([0, 1.03, zBack(0, 1.03) - .01], .05, .007, chrome, 'z');
+    tube([[-.026, 1.055, zBack(0, 1.03) - .012], [0, 1.012, zBack(0, 1.03) - .012]], .005, chrome);
+    tube([[0, 1.012, zBack(0, 1.03) - .012], [.026, 1.055, zBack(0, 1.03) - .012]], .005, chrome);
+    box([0, .955, zBack(0, .955) - .01], [.22, .03, .02], dark);
+  }, hatch);
+  part('exterior.window.rear', ({ grid }) => grid(10, 4, (u, v) => {
+    const y = lerp(1.15, 1.56, v), hh = hatchHalf(y) - .03, x = (u * 2 - 1) * hh;
+    return [x, y, zBack(x, y) - .006];
+  }, glass), hatch);
+  part('exterior.wiper.rear', ({ tube }) => {
+    const z = y => zBack(0, y) - .02;
+    tube([[0, 1.16, z(1.16)], [-.18, 1.2, z(1.2)], [-.42, 1.24, z(1.24)]], .012);
+  }, hatch);
+
+  const frontX = y => corner(y, zFront);
+  const onNose = (x, y, out) => [x, y, zFront(x, y) + out];
+  part('exterior.bumper.front', ({ grid, box, ring, tube }) => {
+    const topY = x => hoodEdge(1.99) + .05 * (1 - (x / frontX(.9)) ** 2) - .028;
+    grid(32, 12, (u, v) => {
+      const x0 = (u * 2 - 1) * frontX(.9), y = lerp(.22, topY(x0), v), x = (u * 2 - 1) * frontX(y);
+      return onNose(x, y, 0);
+    });
+    for (const s of [-1, 1]) grid(8, 8, (u, v) => {
+      const y = lerp(.22, .62, v), z = lerp(archEdge(y, axleZ.front, 1), zFront(frontX(y), y), u);
+      return [s * halfWidth(y, z), y, z];
+    });
+    const shape = (cx, cy, a, b, p, color, out, slats) => {
+      grid(36, 4, (u, v) => { const [x, y] = superellipse(cx, cy, a, b, p, 0, u * Math.PI * 2, v); return onNose(x, y, out); }, color);
+      for (const dy of slats) tube([-.85, -.4, 0, .4, .85].map(k => { const x = cx + k * a * (1 - .25 * Math.abs(dy / b) ** 3); return onNose(x, cy + dy, out + .006); }), .006, trim);
+    };
+    shape(0, .715, .34, .085, 3.2, dark, .007, [-.03, .03]);
+    tube(Array.from({ length: 49 }, (_, i) => { const [x, y] = superellipse(0, .715, .348, .093, 3.2, 0, i / 48 * Math.PI * 2, 1); return onNose(x, y, .01); }), .007, chrome);
+    const logo = onNose(0, .72, .016);
+    ring(logo, .062, .009, chrome, 'z');
+    box([logo[0], logo[1], logo[2] - .004], [.1, .1, .004], 0x2d3640);
+    for (const [p0, p1] of [[[-.034, .048], [0, -.012]], [[0, -.012], [.034, .048]], [[-.05, .02], [-.025, -.045]], [[-.025, -.045], [0, 0]], [[0, 0], [.025, -.045]], [[.025, -.045], [.05, .02]]])
+      tube([[p0[0], logo[1] + p0[1], logo[2]], [p1[0], logo[1] + p1[1], logo[2]]], .0055, chrome);
+    shape(0, .38, .5, .085, 3, dark, .006, [-.03, .02]);
+    for (const s of [-1, 1]) {
+      const x = s * .66;
+      grid(24, 2, (u, v) => { const [px, py] = superellipse(x, .38, .075, .05, 2.4, 0, u * Math.PI * 2, v); return onNose(px, py, .005); }, trim);
+    }
+    box([0, .545, zFront(0, .545) + .01], [.43, .135, .012], 0xc8cdd0);
+    box([0, .545, zFront(0, .545) + .003], [.39, .05, .006], 0x3a3f45);
+  });
+  part('exterior.bumper.rear', ({ grid, box }) => {
+    const xc = y => corner(y, zb);
+    const zb = (x, y) => -1.99 + .17 * (Math.abs(x) / .84) ** 2.6 + .3 * Math.max(0, .36 - y);
+    grid(32, 10, (u, v) => {
+      const y = lerp(.22, .64, v), x = (u * 2 - 1) * xc(y);
+      return [x, y, zb(x, y)];
+    });
+    for (const s of [-1, 1]) grid(6, 6, (u, v) => {
+      const y = lerp(.22, .64, v), z = lerp(archEdge(y, axleZ.rear, -1), zb(xc(y), y), u);
+      return [s * halfWidth(y, z), y, z];
+    });
+    grid(24, 1, (u, v) => {
+      const y = lerp(.4, .47, v), x = (u * 2 - 1) * (xc(y) - .02);
+      return [x, y, zb(x, y) - .006];
+    }, trim);
+    for (const s of [-1, 1]) box([s * .55, .435, zb(.55, .435) - .012], [.1, .03, .008], red);
+  });
 
   for (const [side, sign] of Object.entries(sideX)) {
-    const x = sign * .865;
+    const frontHinge = { point: [sign * .865, .9, .88], axis: 'y', angle: -sign * 1.14 };
+    const rearHinge = { point: [sign * .865, .9, -.205], axis: 'y', angle: -sign * 1.14 };
+    const sidePoint = (z, y, out = 0) => [sign * (halfWidth(y, z) + out), y, z];
+    const glassPoint = (z, y, out = 0) => [sign * (glassX(y) + out), y, z];
+
     part('exterior.mirror.' + side, ({ ball, box }) => {
-      box([sign*.89, 1.323, .58], [.15, .06, .085]);
-      ball([sign*.992, 1.354, .56], [.12, .072, .087], paint);
-      ball([sign*1.002, 1.356, .495], [.094, .054, .018], metal);
-    }, { point: [x, .92, .75], axis: 'y', angle: -sign*1.14 });
-    part('exterior.headlight.' + side, ({ panel, ball }) => {
-      panel([[sign*.431,.873,1.997], [sign*.436,.927,2.012], [sign*.548,1.019,1.988],
-        [sign*.762,1.051,1.906], [sign*.869,1.012,1.874], [sign*.862,.907,1.858],
-        [sign*.758,.874,1.911], [sign*.568,.864,1.969]], 0xc1d1dc);
-      ball([sign*.572,.936,1.984],[.068,.046,.018],0xe0edf3);
-      ball([sign*.729,.952,1.929],[.057,.049,.019],0xdbe9ef);
+      box([sign * .9, 1.135, .74], [.09, .05, .08]);
+      ball([sign * .99, 1.165, .72], [.11, .075, .088], paint);
+      ball([sign * 1.0, 1.165, .655], [.088, .058, .016], 0x9fb4c0);
+    }, frontHinge);
+
+    part('exterior.headlight.' + side, ({ grid, ball, ring }) => {
+      const at = (angle, r, out) => {
+        let [x, y] = superellipse(.6, .79, .23, .095, 2.3, .2, angle, r);
+        y = .785 + (y - .785) * lerp(.7, 1.2, clamp01((x - .4) / .42));
+        const c = frontX(y) - .006;
+        if (x <= c) return [sign * x, y, zFront(x, y) + out];
+        return [sign * (c + out), y, zFront(c, y) - (x - c) * 1.6];
+      };
+      grid(40, 5, (u, v) => at(u * Math.PI * 2, v, .012), lens);
+      grid(40, 1, (u, v) => at(u * Math.PI * 2, lerp(1, 1.06, v), .011), trim);
+      for (const [x, y, r] of [[.5, .77, .052], [.665, .8, .058]]) {
+        const p = [sign * x, y, zFront(x, y) + .016];
+        ball(p, [r, r, .018], 0xe8f1f5);
+        ring(p, r + .006, .006, chrome, 'z');
+      }
     });
-    part('exterior.tail_light.' + side, ({ panel }) => panel([
-      [sign*.69, 1.33, -1.823], [sign*.835, 1.24, -1.828], [sign*.874, .85, -1.854],
-      [sign*.724, .83, -1.964], [sign*.688, 1.01, -1.933]
-    ], 0xc71b2f));
+    part('exterior.tail_light.' + side, ({ grid, box }) => {
+      grid(6, 10, (u, v) => {
+        const y = lerp(.66, 1.38, v), p = cornerPoint(sign, y, lerp(.42, 1, u)), q = cornerPoint(sign, y, lerp(.42, 1, u) - .01);
+        const nx = p[2] - q[2], nz = -(p[0] - q[0]), n = Math.hypot(nx, nz) || 1;
+        return [p[0] + sign * Math.abs(nx / n) * .008, y, p[2] - Math.abs(nz / n) * .008];
+      }, red);
+      const p = cornerPoint(sign, .86, .9);
+      box([p[0] - sign * .005, .86, p[2] - .012], [.11, .07, .01], 0xe7e9ea);
+    });
 
     for (const [axle, z] of Object.entries(axleZ)) {
       const front = axle === 'front';
       const key = axle + '_' + side;
-      const hinge = { point: [x, .92, front ? .75 : -.16], axis: 'y', angle: -sign*1.14 };
-      const twoDoors = sideDoors === 2;
-      const start = front ? (twoDoors ? -.44 : -.14) : -1.22;
-      const end = front ? .74 : (twoDoors ? -.47 : -.17);
-      const lower = (v, y) => [sign*.881, y, v];
-      if (front || !twoDoors) part('exterior.door.' + key, ({ panel, box }) => {
-        panel([lower(start, .56), lower(end, .56), lower(end, 1.286), lower(start, 1.286)]);
-        box([sign*.891, 1.173, start+.129], [.03, .03, .14], dark);
-        box([sign*.887, .727, (start+end)/2], [.028, .047, end-start-.065], 0x30323a);
+      const hinge = front ? frontHinge : rearHinge;
+      const start = front ? .88 : -.205, end = front ? frontDoorEnd : -1.12;
+      if (front || !twoDoors) part('exterior.door.' + key, ({ grid, box }) => {
+        grid(22, 14, (u, v) => {
+          const zz = lerp(start, end, u), y = lerp(sideBottom(zz), belt(zz), v);
+          return sidePoint(zz, y);
+        });
+        grid(14, 1, (u, v) => {
+          const zz = lerp(start - .03, end + .03, u), y = lerp(.56, .62, v);
+          return sidePoint(zz, y, .01);
+        }, trim);
+        grid(1, 6, (u, v) => {
+          const y = lerp(sideBottom(end), belt(end), v);
+          return sidePoint(end + .004 - .008 * u, y, .002);
+        }, dark);
+        const hz = end + (front ? .13 : .1);
+        box([sign * (halfWidth(1.0, hz) + .012), 1.0, hz], [.025, .035, .15], dark);
       }, hinge);
-      part('exterior.window.' + key, ({ panel, tube }) => {
-        const points = front
-          ? [[sign*.86, 1.30, start+.014], [sign*.85, 1.30, end-.027], [sign*.68, 1.818, .223], [sign*.7, 1.826, start+.02]]
-          : [[sign*.86, 1.30, start+.022], [sign*.86, 1.30, end-.012], [sign*.708, 1.828, end-.015], [sign*.705, 1.815, start+.07]];
-        panel(points, glass); tube([...points, points[0]], .017);
+      part('exterior.window.' + key, ({ grid, tube }) => {
+        const glassFront = front ? y => aEdge(y) - .05 : () => -.25;
+        const glassRear = front ? frontDoorEnd + .04 : y => cEdge(y);
+        const rearAt = typeof glassRear === 'function' ? glassRear : () => glassRear;
+        if (front || !twoDoors) {
+          grid(8, 5, (u, v) => {
+            const y = lerp(belt(0), ROOF - .01, v);
+            return glassPoint(lerp(rearAt(y), glassFront(y), u), y, .004);
+          }, glass);
+          const pillarZ = front ? frontDoorEnd : -.205;
+          grid(1, 5, (u, v) => {
+            const y = lerp(belt(pillarZ), ROOF, v);
+            return glassPoint(front ? lerp(pillarZ, pillarZ + .045, u) : lerp(pillarZ - .045, pillarZ, u), y, .008);
+          }, dark);
+          const frame = [];
+          for (let i = 0; i <= 6; i++) { const y = lerp(belt(0), ROOF - .005, i / 6); frame.push(glassPoint(glassFront(y), y, .01)); }
+          for (let i = 1; i <= 4; i++) { const zz = lerp(glassFront(ROOF - .005), rearAt(ROOF), i / 4); frame.push(glassPoint(zz, ROOF - .005, .01)); }
+          tube(frame, .014);
+          tube([glassPoint(glassFront(belt(0)), belt(0), .012), glassPoint(rearAt(belt(0)), belt(0), .012)], .012);
+        } else {
+          grid(8, 5, (u, v) => {
+            const y = lerp(belt(-.8), ROOF - .01, v);
+            return glassPoint(lerp(cEdge(y), -.55, u), y, .004);
+          }, glass);
+          tube([glassPoint(-.55, belt(-.55), .01), glassPoint(-.55, ROOF - .005, .01), glassPoint(cEdge(ROOF), ROOF - .005, .01), glassPoint(cEdge(belt(-1)), belt(-1), .01), glassPoint(-.55, belt(-.55), .01)], .013);
+        }
       }, front || !twoDoors ? hinge : null);
-      part('exterior.fender.' + key, ({ panel }) => {
-        const width = t => sign * (.885 - .052 * Math.max(0, Math.abs(t-z)-.33));
-        for (let i = 0; i < 14; i++) {
-          const a = Math.PI*i/14, b = Math.PI*(i+1)/14;
-          const u = z+.381*Math.cos(a), v = z+.381*Math.cos(b);
-          const top = t => front ? 1.23-.18*Math.max(0, t-.86) : 1.27;
-          panel([[width(u), .4+.35*Math.sin(a), u], [width(v), .4+.35*Math.sin(b), v],
-            [width(v)-sign*.02, top(v), v], [width(u)-sign*.02, top(u), u]]);
+      part('exterior.fender.' + key, ({ grid }) => {
+        grid(16, 2, (u, v) => {
+          const a = Math.PI * u, y = .3 + (ARCH - .006) * Math.sin(a);
+          return [sign * (halfWidth(y, z) - .008 - .3 * v), y, z + (ARCH - .006) * Math.cos(a)];
+        }, dark);
+        if (front) {
+          grid(14, 10, (u, v) => {
+            const zt = lerp(.885, 2.0, u), top = zt > .92 ? hoodEdge(zt) : belt(zt);
+            const y = lerp(sideBottom(zt), top, v);
+            return sidePoint(Math.min(zt, zFront(frontX(y), y) - .004), y);
+          });
+          return;
         }
-        const endZ = front ? 1.88 : -1.85, archZ = z + (front ? .38 : -.38);
-        panel([[width(archZ), .4, archZ], [width(endZ), .54, endZ], [width(endZ), 1.06, endZ], [width(archZ), front ? 1.10 : 1.27, archZ]]);
-        if (!front && twoDoors) {
-          panel([lower(start, .56), lower(end, .56), lower(end, 1.286), lower(start, 1.286)]);
-          panel([[sign*.86,1.285,end], [sign*.70,1.826,end], [sign*.70,1.826,end+.03], [sign*.86,1.285,end+.03]]);
-        }
-        if (!front) panel([[sign*.865, 1.285, -1.225], [sign*.676, 1.776, -1.36], [sign*.663, 1.77, -1.45], [sign*.84, 1.21, -1.81]]);
+        const zStart = twoDoors ? frontDoorEnd - .005 : -1.125;
+        grid(24, 14, (u, v) => {
+          const zz = lerp(zStart, -1.8, u), y = lerp(sideBottom(zz), belt(zz), v);
+          return sidePoint(zz, y);
+        });
+        grid(14, 18, (u, v) => cornerPoint(sign, lerp(.62, ROOF, v), u));
+        grid(4, 6, (u, v) => {
+          const y = lerp(belt(-1.4), ROOF, v), zs = cEdge(y) - .015, ze = Math.max(-1.8, zBack(glassX(y), y) + .17);
+          return glassPoint(lerp(zs, ze, u), y);
+        });
+        if (twoDoors) grid(1, 5, (u, v) => {
+          const y = lerp(belt(-.5), ROOF, v);
+          return glassPoint(lerp(-.555, frontDoorEnd + .035, u), y, .002);
+        });
       });
-      part('exterior.turn_signal.' + key, ({ box }) => box(
-        front ? [sign*.823, .945, 1.885] : [sign*.803, 1.008, -1.914], [.075, .049, .028], 0xffa745));
+      part('exterior.turn_signal.' + key, ({ box, grid }) => {
+        if (front) {
+          grid(16, 2, (u, v) => {
+            const [x, y] = superellipse(.74, .67, .045, .022, 2.2, .15, u * Math.PI * 2, v), c = frontX(y) - .004;
+            return [sign * Math.min(x, c), y, zFront(Math.min(x, c), y) + .014];
+          }, amber);
+          box([sign * (halfWidth(.85, 1.66) + .006), .85, 1.66], [.008, .025, .06], amber);
+        } else {
+          const p = cornerPoint(sign, 1.0, .82);
+          box([p[0] + sign * .002, 1.0, p[2] - .014], [.1, .06, .01], amber);
+        }
+      });
       part('exterior.tire.' + key, ({ ring, cylinder }) => {
-        ring([sign*.824, .365, z], .264, .08, 0x151923);
-        ring([sign*.893, .365, z], .273, .026, 0x2b3037);
-        cylinder([sign*.819, .365, z], .6, .135, 0x191d25, 'x');
+        ring([sign * TRACK, WY, z], .255, .068, 0x151923);
+        cylinder([sign * TRACK, WY, z], .64, .17, 0x191d25, 'x');
+        ring([sign * (TRACK + .07), WY, z], .262, .022, 0x23282e);
       });
-      part('exterior.wheel.' + key, ({ ring, cylinder, box }) => {
-        ring([sign*.923, .365, z], .191, .018, metal);
-        cylinder([sign*.918, .365, z], .127, .036, metal, 'x');
-        for (let j = 0; j < 7; j++) {
-          const a = j*2*Math.PI/7;
-          box([sign*.922, .365+.119*Math.cos(a), z+.119*Math.sin(a)], [.028, .144, .047], metal, [a,0,0]);
+      part('exterior.wheel.' + key, ({ ring, cylinder, box, ball }) => {
+        const x = sign * (TRACK + .078);
+        cylinder([x, WY, z], .37, .018, chrome, 'x');
+        ring([x + sign * .006, WY, z], .178, .014, chrome);
+        ring([x + sign * .008, WY, z], .118, .01, 0xaab3ba);
+        for (let j = 0; j < 8; j++) {
+          const a = j * Math.PI / 4;
+          box([x + sign * .007, WY + .145 * Math.cos(a), z + .145 * Math.sin(a)], [.006, .052, .022], 0x3b434b, [a, 0, 0]);
         }
+        ball([x + sign * .012, WY, z], [.018, .055, .055], 0xaab3ba);
       });
-      const sx = sign*.66;
+      const sx = sign * .6;
       part('suspension.shock.' + key, ({ cylinder }) => {
-        cylinder([sx,.51,z], .075,.28,dark); cylinder([sx,.69,z], .041,.2);
+        cylinder([sx, .51, z], .075, .28, dark); cylinder([sx, .69, z], .041, .2);
       });
       part('suspension.spring.' + key, ({ tube }) => {
-        const points = Array.from({ length: 41 }, (_, i) => [sx+.078*Math.cos(i*Math.PI/5),.45+i*.0078,z+.078*Math.sin(i*Math.PI/5)]);
+        const points = Array.from({ length: 41 }, (_, i) => [sx + .078 * Math.cos(i * Math.PI / 5), .45 + i * .0078, z + .078 * Math.sin(i * Math.PI / 5)]);
         tube(points, .013, 0x558da3);
       });
-      part('suspension.bearing.' + key, ({ ring }) => ring([sign*.718,.365,z], .068,.022,metal));
+      part('suspension.bearing.' + key, ({ ring }) => ring([sign * .69, WY, z], .068, .022, metal));
       if (front) {
         part('brakes.' + key + '.disc', ({ cylinder, ring }) => {
-          cylinder([sign*.758,.365,z], .32,.032,metal,'x'); ring([sign*.78,.365,z], .122,.009,0xb9c4c9);
+          cylinder([sign * .71, WY, z], .3, .032, metal, 'x'); ring([sign * .73, WY, z], .115, .009, 0xb9c4c9);
         });
-        part('brakes.' + key + '.pads', ({ box }) => box([sign*.766,.409,z-.139], [.08,.11,.072],0xa45542));
-      } else part('brakes.' + key + '.assembly', ({ cylinder }) => cylinder([sign*.759,.365,z], .29,.087,metal,'x'));
+        part('brakes.' + key + '.pads', ({ box }) => box([sign * .715, WY + .044, z - .13], [.08, .11, .072], 0xa45542));
+      } else part('brakes.' + key + '.assembly', ({ cylinder }) => cylinder([sign * .71, WY, z], .27, .087, metal, 'x'));
     }
 
-    part('interior.speaker.' + side, ({ cylinder }) => cylinder([sign*.79,.79,.4], .15,.04, dark, 'x'));
-    part('electrical.alarm.ultrasonic_' + side, ({ ball }) => ball([sign*.64,1.688,.28], [.052,.036,.041]));
+    part('interior.speaker.' + side, ({ cylinder }) => cylinder([sign*.81,.79,.4], .15,.04, dark, 'x'));
+    part('electrical.alarm.ultrasonic_' + side, ({ ball }) => ball([sign*.6,1.62,-.05], [.052,.036,.041]));
   }
 
   const boxes = {
@@ -241,7 +449,7 @@ export function makeFox(sideDoors = 4) {
     'interior.radio': [[0,1.13,.403],[.23,.096,.044],0x587485],
     'interior.climate_controls': [[0,1.014,.412],[.23,.081,.045],0x59636c],
     'interior.vents': [[0,1.24,.428],[.25,.051,.043],0x85919b],
-    'interior.lighting': [[0,1.792,-.12],[.19,.033,.088],0xe9dcbb],
+    'interior.lighting': [[0,1.72,-.25],[.19,.033,.088],0xe9dcbb],
     'interior.obd2': [[-.53,.903,.421],[.109,.046,.059],0x8569a5],
     'interior.power_socket_12v': [[.12,.832,.167],[.058,.054,.06],metal],
     'interior.handbrake': [[.09,.712,-.39],[.046,.049,.25],dark],
@@ -258,7 +466,7 @@ export function makeFox(sideDoors = 4) {
     'brakes.fluid_reservoir': [[-.6,.982,.907],[.118,.103,.149],0xdaceb1],
     'cooling.radiator': [[0,.797,1.758],[1.22,.365,.074],0x667987],
     'underbody.fuel_tank': [[0,.449,-.938],[.91,.202,.49],0x56626a],
-    'underbody.floor': [[0,.559,-.356],[1.69,.084,2.392],0x753b46],
+    'underbody.floor': [[0,.559,-.356],[1.69,.084,2.392],0x3c4148],
     'suspension.rear': [[0,.355,-1.27],[1.42,.07,.143],0x646e78]
   };
   for (const [id, [p, size, color]] of Object.entries(boxes)) part(id, ({ box, cylinder }) => {
@@ -325,7 +533,7 @@ export function makeFox(sideDoors = 4) {
   part('suspension.driveshafts', ({ cylinder }) => cylinder([0,.395,1.18],.054,1.4,metal,'x'));
   part('suspension.cv_joints', ({ ball }) => { for (const x of [-.60,.60]) ball([x,.395,1.18],[.083,.058,.06],dark); });
   part('suspension.bushings', ({ ring }) => {
-    for (const x of [-.46,.46]) for (const z of [-1.27,1.044]) ring([x,.408,z],.046,.016,dark,'x');
+    for (const x of [-.46,.46]) for (const z of [-1.34,1.16]) ring([x,.408,z],.046,.016,dark,'x');
   });
 
   for (const c of components) if (!parts.has(c.id) && !(sideDoors === 2 && isRearDoor(c.id))) throw new Error('Componente sem geometria: ' + c.id);

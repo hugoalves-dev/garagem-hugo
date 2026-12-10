@@ -1,5 +1,6 @@
 import { activeRecords, canResolveProblem, problemResolutions, recordNeedsAttention } from './vehicle/status.js';
 import { components, byId } from './vehicle/catalog.js';
+import { MAX_SESSIONS, charts, dateTime, duration, mergeSessions, sessionCard, summaryText, totals } from './scanner/view.js';
 
 const STORE_KEY = 'fox-em-dia-v1';
 const DB_NAME = 'fox-em-dia-local';
@@ -244,12 +245,32 @@ function renderTimeline() {
   const filter = $('#timeline-filter').value; const entries = [];
   state.records.forEach(r => { if (!filter || (filter === 'servico' ? r.kind === 'servico' : filter === 'inspecao' ? r.kind !== 'servico' : false)) entries.push({ date: r.date, componentId: r.componentId, type: r.kind === 'servico' ? 'servico' : 'inspecao', title: r.title, sub: r.system + ' · ' + (r.location || 'local não definido'), body: r.observation || r.nextStep, status: r.status }); });
   state.refuels.forEach(r => { if (!filter || filter === 'abastecimento') entries.push({ date: r.date, type: 'abastecimento', title: 'Abastecimento de etanol', sub: fmtNumber(r.odometer) + ' km · ' + Number(r.liters).toLocaleString('pt-BR') + ' L', body: r.note, status: 'aprovado' }); });
+  (state.scannerSessions || []).forEach(s => { if (!filter || filter === 'scanner') entries.push({ date: s.date, type: 'scanner', title: 'Gravação do Car Scanner', sub: duration(s.durationS) + (s.distanceKm ? ' · ' + s.distanceKm.toLocaleString('pt-BR') + ' km' : ''), body: (s.alerts || []).join(' '), status: s.alerts?.length ? 'reprovado' : 'aprovado' }); });
   state.reminders.forEach(r => { if (!filter || filter === 'lembrete') entries.push({ date: r.date || today, componentId: r.componentId, type: 'lembrete', title: r.title, sub: 'Lembrete · ' + (r.responsible || 'Responsável a definir'), body: r.note || r.odometer ? (r.note || 'Meta: ' + fmtNumber(r.odometer) + ' km') : 'Prazo a definir', status: 'agendado' }); });
   entries.sort((a, b) => String(b.date).localeCompare(String(a.date))); $('#timeline-count').textContent = entries.length + ' eventos';
-  let html = '', lastDate = ''; entries.forEach(e => { if (e.date !== lastDate) { lastDate = e.date; html += '<div class="timeline-date">' + fmtDate(e.date) + '</div>'; } html += '<article class="timeline-entry"><div class="timeline-entry-head"><span class="record-icon">' + (iconByType[e.type === 'abastecimento' ? 'Abastecimento' : e.type === 'servico' ? 'Serviço' : 'Sintoma geral']) + '</span><strong>' + escapeHtml(e.title) + '</strong>' + badge(e.status) + '</div><small>' + escapeHtml(e.sub) + '</small>' + componentLink(e.componentId) + (e.body ? '<p>' + escapeHtml(e.body) + '</p>' : '') + '</article>'; });
+  let html = '', lastDate = ''; entries.forEach(e => { if (e.date !== lastDate) { lastDate = e.date; html += '<div class="timeline-date">' + fmtDate(e.date) + '</div>'; } html += '<article class="timeline-entry"><div class="timeline-entry-head"><span class="record-icon">' + (iconByType[e.type === 'scanner' ? 'OBD2 / scanner' : e.type === 'abastecimento' ? 'Abastecimento' : e.type === 'servico' ? 'Serviço' : 'Sintoma geral']) + '</span><strong>' + escapeHtml(e.title) + '</strong>' + badge(e.status) + '</div><small>' + escapeHtml(e.sub) + '</small>' + componentLink(e.componentId) + (e.body ? '<p>' + escapeHtml(e.body) + '</p>' : '') + '</article>'; });
   $('#timeline').innerHTML = html || '<div class="empty-state"><strong>Sem eventos para esse filtro</strong>Seus próximos registros aparecerão aqui.</div>';
 }
-function renderAll() { renderDashboard(); renderRecords(); renderGuides(); renderFuel(); renderTimeline(); vehicle?.refresh(); }
+function renderScanner() {
+  const sessions = state.scannerSessions || [];
+  const t = totals(sessions);
+  $('#nav-scanner-count').textContent = sessions.length;
+  $('#scanner-stats').innerHTML = '<div class="fuel-stat"><span>GRAVAÇÕES</span><strong>' + sessions.length + '</strong></div><div class="fuel-stat"><span>DISTÂNCIA REGISTRADA</span><strong>' + t.km.toLocaleString('pt-BR', { maximumFractionDigits: 0 }) + ' <small>km</small></strong></div><div class="fuel-stat"><span>CONSUMO MEDIDO PELO SCANNER</span><strong>' + (t.kmPerL ? t.kmPerL.toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' <small>km/L</small>' : '— <small>km/L</small>') + '</strong></div>';
+  $('#scanner-list').innerHTML = sessions.length ? sessions.map(s => sessionCard(s, escapeHtml)).join('') : '<div class="empty-state no-results"><strong>Nenhuma gravação importada</strong>No Car Scanner, exporte uma gravação (.brc) ou faça backup das configurações (.cbz) e importe aqui. O consumo do scanner é estimado pelo app; a média dos abastecimentos continua sendo a referência.</div>';
+}
+async function importScanner(files) {
+  if (!files.length) return;
+  showToast('Lendo arquivos do Car Scanner…');
+  try {
+    const { importFiles } = await import('./scanner/carscanner.js');
+    const { sessions, errors } = await importFiles(files);
+    if (!sessions.length) return showToast(errors[0] || 'Nenhuma gravação encontrada nos arquivos.');
+    const merged = mergeSessions(state.scannerSessions, sessions);
+    state.scannerSessions = merged.sessions; save();
+    showToast(merged.added + ' gravação(ões) nova(s)' + (merged.updated ? ', ' + merged.updated + ' já existente(s) atualizada(s)' : '') + (merged.dropped ? '. Limite de ' + MAX_SESSIONS + ' atingido: as mais antigas saíram' : '') + (errors.length ? '. ' + errors.length + ' arquivo(s) com erro' : '') + '.');
+  } catch (_) { showToast('Não consegui ler esses arquivos do Car Scanner.'); }
+}
+function renderAll() { renderDashboard(); renderRecords(); renderGuides(); renderFuel(); renderScanner(); renderTimeline(); vehicle?.refresh(); }
 
 function showModal(title, eyebrow, html, actions) { $('#modal-title').textContent = title; $('#modal-eyebrow').textContent = eyebrow; $('#modal-content').innerHTML = html; $('#modal-actions').innerHTML = actions; $('#modal-backdrop').hidden = false; document.body.style.overflow = 'hidden'; }
 function closeModal() { $('#modal-backdrop').hidden = true; $('#modal-content').innerHTML = ''; document.body.style.overflow = ''; }
@@ -389,7 +410,10 @@ function bindEvents() {
     if (component) { closeModal(); displayView('veiculo'); return showVehicle(component.dataset.openComponent); }
     const nav = e.target.closest('[data-view]'); if (nav) return displayView(nav.dataset.view);
     const link = e.target.closest('[data-view-link]'); if (link) return displayView(link.dataset.viewLink);
-    const action = e.target.closest('[data-action]'); if (action) { const name = action.dataset.action; if (name === 'new-record') return recordForm(null); if (name === 'new-fuel') return newFuelForm(); if (name === 'new-reminder') return newReminderForm(); if (name === 'edit-odometer') return editOdometer(); if (name === 'close-modal') return closeModal(); if (name === 'backup') return exportBackup(); if (name === 'restore') return $('#restore-file').click(); }
+    const action = e.target.closest('[data-action]'); if (action) { const name = action.dataset.action; if (name === 'new-record') return recordForm(null); if (name === 'new-fuel') return newFuelForm(); if (name === 'new-reminder') return newReminderForm(); if (name === 'edit-odometer') return editOdometer(); if (name === 'close-modal') return closeModal(); if (name === 'backup') return exportBackup(); if (name === 'restore') return $('#restore-file').click(); if (name === 'import-scanner') return $('#scanner-file').click(); }
+    const scannerChart = e.target.closest('[data-scanner-chart]'); if (scannerChart) { const s = (state.scannerSessions || []).find(x => x.id === scannerChart.dataset.scannerChart); if (s) showModal(dateTime(s.startedAt), 'CAR SCANNER', '<div class="scanner-charts">' + charts(s, escapeHtml) + '</div>', '<button class="button secondary" data-action="close-modal">Fechar</button>'); return; }
+    const scannerRecord = e.target.closest('[data-scanner-record]'); if (scannerRecord) { const s = (state.scannerSessions || []).find(x => x.id === scannerRecord.dataset.scannerRecord); if (s) recordForm(null, { system: 'OBD2 / scanner', componentId: 'interior.obd2', title: 'Leitura Car Scanner · ' + dateTime(s.startedAt), date: s.date, observation: summaryText(s), source: 'Car Scanner', status: s.alerts?.length ? 'inconclusivo' : 'pendente' }); return; }
+    const scannerDelete = e.target.closest('[data-scanner-delete]'); if (scannerDelete) { if (confirm('Excluir esta gravação do Car Scanner da garagem?')) { state.scannerSessions = (state.scannerSessions || []).filter(s => s.id !== scannerDelete.dataset.scannerDelete); save(); } return; }
     const resolve = e.target.closest('[data-resolve-record]');
     if (resolve) {
       const problem = state.records.find(r => r.id === resolve.dataset.resolveRecord);
@@ -405,7 +429,7 @@ function bindEvents() {
     const delFuel = e.target.closest('[data-delete-fuel]'); if (delFuel) { if (confirm('Excluir este abastecimento?')) { state.refuels = state.refuels.filter(r => r.id !== delFuel.dataset.deleteFuel); save(); } return; }
     const guide = e.target.closest('[data-guide-record]'); if (guide) { const [type, idx] = guide.dataset.guideRecord.split(':'); const t = (type === 'pro' ? proTests : homeTests)[Number(idx)]; return recordForm(null, { system: t.system, title: t.title }); }
   });
-  $('#record-search').addEventListener('input', renderRecords); ['filter-system', 'filter-status', 'filter-location', 'filter-component'].forEach(id => $('#' + id).addEventListener('change', renderRecords)); $('#timeline-filter').addEventListener('change', renderTimeline); $('#restore-file').addEventListener('change', e => { importBackup(e.target.files[0]); e.target.value = ''; }); $('#menu-toggle').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
+  $('#record-search').addEventListener('input', renderRecords); ['filter-system', 'filter-status', 'filter-location', 'filter-component'].forEach(id => $('#' + id).addEventListener('change', renderRecords)); $('#timeline-filter').addEventListener('change', renderTimeline); $('#restore-file').addEventListener('change', e => { importBackup(e.target.files[0]); e.target.value = ''; }); $('#scanner-file').addEventListener('change', e => { importScanner([...e.target.files]); e.target.value = ''; }); $('#menu-toggle').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
   $('#modal-backdrop').addEventListener('click', e => { if (e.target.id === 'modal-backdrop') closeModal(); }); document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal-backdrop').hidden) closeModal(); });
 }
 bindEvents(); renderAll(); initializeRemote();

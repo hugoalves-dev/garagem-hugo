@@ -52,7 +52,8 @@ export class GarageState extends DurableObject {
         if (!state || typeof state !== 'object' || !Array.isArray(state.records) || !Array.isArray(state.refuels) || !Array.isArray(state.reminders)) {
           return json({ error: 'Invalid garage state.' }, 400);
         }
-        if (state.records.length > 1000 || state.refuels.length > 3000 || state.reminders.length > 1000) {
+        if (state.scannerSessions !== undefined && !Array.isArray(state.scannerSessions)) return json({ error: 'Invalid garage state.' }, 400);
+        if (state.records.length > 1000 || state.refuels.length > 3000 || state.reminders.length > 1000 || (state.scannerSessions?.length || 0) > 400) {
           return json({ error: 'Garage capacity exceeded.' }, 413);
         }
         const current = this.ctx.storage.sql.exec('SELECT revision FROM garage_state WHERE id = 1').toArray();

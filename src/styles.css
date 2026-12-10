@@ -67,3 +67,9 @@
 .vehicle-layout [data-condition=upgrade] { background:#69b4fc; }
 .vehicle-optional { margin-left:auto; font-size:11px; color:#5d6d66; }
 #photo-detail { margin-top:14px; }
+.scanner-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0 4px}.scanner-stats span{background:#f7f9f7;border:1px solid #edf0ed;border-radius:8px;padding:8px 9px}.scanner-stats small{display:block;color:#88928c;font-size:9px}.scanner-stats strong{display:block;font-size:12px;margin-top:3px}
+.scanner-alert{font-size:10px;color:#a14a40;background:var(--red-soft);border-radius:7px;padding:7px 9px;margin:8px 0 0}
+.scanner-tests{font-size:10px;color:#6c7871;margin-top:8px}.scanner-tests summary{cursor:pointer;font-weight:600}.scanner-tests div{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #f0f2f0}
+.scanner-charts{display:grid;gap:12px}.scanner-chart{margin:0}.scanner-chart figcaption{font-size:10px;font-weight:700;color:#58665e;margin-bottom:4px}.scanner-chart svg{width:100%;height:auto;display:block;background:#f7f9f7;border-radius:8px}.scanner-chart path{fill:none;stroke:var(--green);stroke-width:1.8;stroke-linejoin:round}.scanner-chart .grid{stroke:#dfe6e0;stroke-dasharray:3 4}.scanner-chart text{font-size:10px;fill:#88928c}
+@media(max-width:720px){.scanner-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.scanner-chart circle{fill:var(--green)}
