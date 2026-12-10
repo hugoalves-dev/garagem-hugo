@@ -1,0 +1,133 @@
+name: Garagem Android
+
+# Builds the signed Capacitor APK (arm64-v8a), publishes it as a GitHub Release and, when the Play service account
+# secret exists, uploads the AAB to the Google Play internal testing track.
+# The app loads the deployed Worker, so web/API deploys don't need a new APK:
+# it only rebuilds when the Android shell changes, or on demand. Pull requests get an unsigned debug build as a check.
+# Release notes come from android/CHANGELOG.xml: edit it with each Android change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "capacitor.config.json"
+      - "capacitor-shell/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "capacitor.config.json"
+      - "capacitor-shell/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  debug:
+    name: Debug build (check)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 android/scripts/changelog.py android/CHANGELOG.xml "$RUNNER_TEMP/changelog"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: npm ci
+      - run: npx cap sync android
+      - name: Assemble debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+  apk:
+    name: Build and publish APK (arm64)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      GARAGEM_VERSION_CODE: ${{ github.run_number }}
+      GARAGEM_VERSION_NAME: 1.0.${{ github.run_number }}
+      HAS_PLAY_ACCOUNT: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare release notes from CHANGELOG.xml
+        run: python3 android/scripts/changelog.py android/CHANGELOG.xml "$RUNNER_TEMP/changelog"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Install dependencies
+        run: npm ci
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+      - name: Restore signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "::error::Secret ANDROID_KEYSTORE_BASE64 is missing."; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/garagem-release.jks"
+          echo "GARAGEM_KEYSTORE_FILE=$RUNNER_TEMP/garagem-release.jks" >> "$GITHUB_ENV"
+      - name: Build signed release APK and AAB
+        working-directory: android
+        env:
+          GARAGEM_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          GARAGEM_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          GARAGEM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease bundleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/garagem-$GARAGEM_VERSION_NAME-arm64-v8a.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/garagem-$GARAGEM_VERSION_NAME.aab"
+      - name: Verify signature
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs "$RUNNER_TEMP/garagem-$GARAGEM_VERSION_NAME-arm64-v8a.apk" | grep "SHA-256"
+      - name: Remove keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/garagem-release.jks"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: garagem-${{ env.GARAGEM_VERSION_NAME }}-arm64-v8a
+          path: ${{ runner.temp }}/garagem-*.apk
+          if-no-files-found: error
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "android-v$GARAGEM_VERSION_NAME" "$RUNNER_TEMP/garagem-$GARAGEM_VERSION_NAME-arm64-v8a.apk" \
+            --target "$GITHUB_SHA" \
+            --title "Garagem Android $GARAGEM_VERSION_NAME" \
+            --notes-file "$RUNNER_TEMP/changelog/release-notes.md"
+      - name: Upload to Google Play (internal testing)
+        if: env.HAS_PLAY_ACCOUNT == 'true'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: dev.hugojava.garagem
+          releaseFiles: ${{ runner.temp }}/garagem-${{ env.GARAGEM_VERSION_NAME }}.aab
+          releaseName: ${{ env.GARAGEM_VERSION_NAME }}
+          track: internal
+          status: completed
+          whatsNewDirectory: ${{ runner.temp }}/changelog/whatsnew

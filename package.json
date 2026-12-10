@@ -12,11 +12,14 @@
     "test:browser": "npm run build && node scripts/vehicle-browser.mjs"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.6.3",
     "esbuild": "0.28.2",
     "playwright-core": "^1.58.2",
     "wrangler": "4.163.0"
   },
   "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "three": "^0.183.2",
     "zod": "^4.6.7"

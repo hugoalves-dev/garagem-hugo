@@ -32,7 +32,36 @@ npm run check
 O deploy local é opcional. Em produção, os pushes em `main` são publicados pelo Workers Builds.
 
 
-## Veículo 3D
+## App Android (Capacitor)
+
+`android/` é um app [Capacitor](https://capacitorjs.com/) que abre `https://garagem-hugo.hugoalves-java.workers.dev` num WebView, com o mesmo login do Cloudflare Access, no mesmo molde do FinWell. O APK é assinado e gerado para arm64-v8a. Como o app carrega o Worker publicado, mudanças na interface ou na API não exigem APK novo.
+
+- **Login:** o Google não aceita login dentro de WebView. Qualquer navegação para o Access (`*.cloudflareaccess.com`) ou para o Google sai do WebView e abre `/api/auth/android?state=…` numa Custom Tab. Depois do login, o Worker devolve o token do Access por `dev.hugojava.garagem://auth`, e o app o grava como cookie `CF_Authorization`, com validade igual ao `exp` do token. O `state` aleatório garante que o app só aceite o login que ele mesmo iniciou. Se a sincronização falhar com internet disponível, a página pede um novo login pelo plugin `AccessLogin`.
+- **Barra de status e navegação:** a barra fica na cor da barra lateral, com ícones claros. O botão voltar navega no histórico e só sai do app na primeira página. O zoom por pinça está desligado.
+- **CI:** `.github/workflows/android.yml` gera o APK assinado e publica a Release `android-v1.0.<run>` quando o shell Android muda na `main` (ou manualmente, por *Run workflow*). Em pull requests, compila um APK de debug como verificação. A chave vem dos secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` e `ANDROID_KEY_PASSWORD`.
+- **Google Play (opcional):** com o secret `PLAY_SERVICE_ACCOUNT_JSON`, o mesmo workflow envia o AAB para a faixa de teste interno do pacote `dev.hugojava.garagem`. Sem o secret, o passo é pulado.
+- **Changelog:** edite `android/CHANGELOG.xml` (bloco `<pt-BR>`, só itens `- `, até 500 caracteres) junto com cada mudança do app. Ele vira o "O que há de novo" do Play e as notas da Release.
+- **Local:** com JDK 21 e Android SDK, rode `npm ci`, depois `npx cap sync android` e então `cd android && ./gradlew assembleDebug`. Para release, exporte `GARAGEM_KEYSTORE_FILE`, `GARAGEM_KEYSTORE_PASSWORD`, `GARAGEM_KEY_ALIAS` e `GARAGEM_KEY_PASSWORD` com uma keystore fora do repositório.
+
+Para gerar a keystore (uma vez) e o secret:
+
+```bash
+keytool -genkeypair -v -keystore garagem-release.jks -alias garagem -keyalg RSA -keysize 4096 -validity 10000
+```
+
+```bash
+base64 -w0 garagem-release.jks
+```
+
+## MCP (Streamable HTTP)
+
+O endpoint `/mcp` segue o transporte Streamable HTTP do Model Context Protocol, com o SDK oficial (`WebStandardStreamableHTTPServerTransport`) rodando dentro do Worker. Ele é sem estado: cada `POST` cria o servidor, responde em JSON e encerra. `GET` responde 405, porque não há notificações do servidor. Requisições com `Origin` diferente do próprio host são recusadas, como a especificação exige.
+
+- **Leitura:** `get_garage_overview`, `list_records`, `get_record`, `list_components`, `get_component`, `list_refuels`, `list_reminders`, `list_scanner_sessions` e `get_scanner_session` (com as séries reduzidas, se pedidas).
+- **Escrita:** `create_record`, `add_refuel`, `add_reminder` e `update_odometer`. Gravam na hora, e a descrição de cada uma e as instruções do servidor mandam o agente confirmar com você antes. As regras são as mesmas da interface: a peça precisa pertencer ao sistema escolhido, o lembrete precisa de data ou odômetro e o odômetro não volta sem `allowDecrease`. Excluir registros, fotos e backups continua só na interface.
+- **Consistência:** cada escrita é lida, aplicada e gravada no mesmo turno do Durable Object (`worker/garage.js`). A interface envia a revisão em que se baseou. Se o estado mudou em outro lugar, como numa escrita pelo MCP, ela recebe 409, recarrega os dados e avisa para refazer a última alteração. Ao voltar para a aba ou para o app, os dados são atualizados.
+- **Acesso:** `/mcp` fica atrás do mesmo Cloudflare Access do resto do hostname. Clientes MCP remotos (Claude, ChatGPT) precisam autenticar pelo OAuth do Access para aplicações MCP; configure isso na aplicação Access no painel Zero Trust. A compatibilidade de cada cliente com o OAuth do Access não foi testada aqui. Localmente (`npm run dev`), use `http://localhost:8787/mcp`, por exemplo com `npx @modelcontextprotocol/inspector`.
+
 
 Abra **Veículo 3D** na navegação. Arraste para orbitar, use a roda do mouse ou a pinça para aproximar e arraste com o botão secundário ou com dois dedos para deslocar a câmera. O catálogo também permite buscar e selecionar pelo teclado. O painel da peça usa os mesmos formulários de inspeções, serviços, fotos e lembretes usados no restante da garagem.
 
